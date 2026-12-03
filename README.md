@@ -23,6 +23,7 @@ StrikeLine compiles `.sl` source files to portable **StrikeLine Bytecode (`.slbc
 11. [Complete Multi-Asset Strategy Examples](#11-complete-multi-asset-strategy-examples)
 12. [Formal Grammar Summary (EBNF)](#12-formal-grammar-summary-ebnf)
 13. [Tooling & Implementation Roadmap](#13-tooling--implementation-roadmap)
+14. [Compiler Implementation (`slc`)](#14-compiler-implementation-slc)
 
 ---
 
@@ -100,6 +101,8 @@ StrikeLine uses **static typing with local type inference**. Declarations inside
 | `string` | UTF-8 immutable string | `"AAPL"`, `"MA Crossover"` | Tags, logs, symbol identifiers |
 | `timestamp` | UTC nanoseconds since epoch | `2026-12-03T14:30:00Z` | Event timestamps, option expiries |
 | `duration` | Signed nanosecond span | `500ms`, `1m`, `4h`, `1d`, `30d` | Timeframes, order timeouts, holding periods |
+
+> **`d` suffix rule:** an integral literal with a `d` suffix (`1d`, `30d`, `50_000d`) is lexed as a `decimal` literal that implicitly converts to a day-based `duration`/timeframe wherever one is expected (e.g. `barSeries(@AAPL, 1d)`). Use `24h` when an unambiguous duration is required.
 
 ### 4.2 Domain & Collection Types
 
@@ -737,7 +740,7 @@ decimal_lit     = NUMBER "d" ;
 
 ### Phased Delivery Roadmap
 
-- **Phase 1 — Core Compiler & Studio Parity (`v0.1`)**
+- **Phase 1 — Core Compiler & Studio Parity (`v0.1`)** — compiler frontend + `.slbc` emitter implemented in [`compiler/`](compiler/) (see [§14](#14-compiler-implementation-slc))
   - Lexer, parser, AST, type checker, causal `series<T>` verifier, `.slbc` bytecode compiler.
   - Full compatibility with StrikeLine Studio `.sl` strategies (`strategy`, `input`, `var`, `onTick`, `onBar`, `SMA`/`EMA`/`RSI`/`Highest`/`Lowest`/`crossOver`/`crossUnder`, `buy`/`sell`/`closePosition`).
 - **Phase 2 — Multi-Asset Runtime & Risk Supervisor (`v0.3`)**
@@ -746,3 +749,84 @@ decimal_lit     = NUMBER "d" ;
   - `optionChain`, Black-Scholes/American pricing & Greeks (`std::options`), multi-leg `submitCombo`, `.sl` `import`/`export` module resolver (`slpkg`), and `sl-lsp`.
 - **Phase 4 — Native FFI, ONNX ML & JIT Optimizer (`v1.0`)**
   - `extern "C"` zero-copy slice FFI, `std::ml` ONNX runtime, `extern "python"` cached research bridge, and Cranelift/LLVM JIT multi-core optimizer.
+
+---
+
+## 14. Compiler Implementation (`slc`)
+
+The reference compiler lives in [`compiler/`](compiler/) (Java 21+, Maven, ANTLR 4.13). It parses `.sl` source, runs semantic and lookahead-safety analysis, infers warmup bars, and emits `.slbc` bytecode for the future `slvm`.
+
+```text
+.sl ──► ANTLR lexer/parser ──► SemanticAnalyzer ──► WarmupAnalyzer ──► CodeGenerator ──► .slbc
+        (StrikeLine.g4)        scopes, causal       bars of history    stack bytecode
+                               checks, FFI rules    per series
+```
+
+### Build & Run
+
+```bash
+cd compiler
+mvn package                                   # builds target/slc.jar and runs the test suite
+
+./slc check examples/*.sl                     # diagnostics only
+./slc compile examples/MA_Crossover.sl        # writes examples/MA_Crossover.slbc
+./slc compile examples/Breakout.sl -o out.slbc --disasm
+./slc disasm out.slbc                         # human-readable bytecode listing
+```
+
+Exit codes: `0` success, `1` compilation errors, `2` usage or I/O error. Diagnostics use `file:line:col: severity[CODE]: message` with a source excerpt and caret.
+
+### Source Layout
+
+| Path | Responsibility |
+| --- | --- |
+| `src/main/antlr4/.../StrikeLine.g4` | Complete grammar (lexer + parser), including `@SYMBOL`, `100.25d`, `5m`, ISO timestamps, attributes, `extern`, `risk`, events |
+| `sema/SemanticAnalyzer` | Name/type resolution, slot assignment, StrikeLine safety rules |
+| `sema/WarmupAnalyzer` | Bars-of-history inference for input defaults and optimizer `max` ranges |
+| `codegen/CodeGenerator` | Lowers the analyzed tree to chunks of stack bytecode |
+| `bytecode/*` | `.slbc` model, binary writer/reader, opcode set, disassembler |
+| `Slc` | Command-line interface |
+| `examples/` | Studio strategies and every multi-asset/FFI example from this document |
+
+### Diagnostics
+
+| Code | Meaning |
+| --- | --- |
+| `E0001` | Syntax error |
+| `E0101`–`E0104` | Missing/duplicate `strategy`, `indicator` or `library` declaration |
+| `E0201`–`E0203` | Unknown, duplicate or mis-declared event handler |
+| `E0301`–`E0309` | Undefined name/type (with "did you mean"), duplicate declaration, invalid or read-only assignment target, not a struct, bad argument order, unknown `std` module |
+| `E0401` / `E0402` | Non-causal negative series offset (lookahead) / non-integer offset |
+| `W0402` / `W0403` | Dynamic series offset / indicator period prevents warmup inference (`#[max_bars_back(n)]` silences W0402) |
+| `E0501` / `W0502` | Input default outside `[min, max]`, `min > max`, non-positive `step` / unknown metadata key |
+| `E0503`–`E0505` | Unknown or duplicate risk limit, multiple `risk` blocks |
+| `E0601`–`E0604` | `extern "C"` missing `#[deterministic]`/`#[impure]`, `extern "python"` not `#[impure]`, unsupported ABI, conflicting annotations |
+| `E0701` | `break`/`continue` outside a loop |
+| `I0001` | Inferred warmup, e.g. `Inferred warmup: 239 bars (up to 719 bars across optimizer input ranges)` |
+
+### Bytecode (`.slbc` v0.1)
+
+A big-endian binary file (`SLBC` magic) holding a deduplicated constant pool (int, float, decimal, string, symbol, duration, timestamp, names), the import/struct/extern tables, and the `const` / `input` / `var` (series, with inferred lookback) / `state` / `risk` / event tables. Every executable expression is a **chunk** of stack-machine instructions referenced by index:
+
+| Group | Opcodes |
+| --- | --- |
+| Constants | `PUSH_CONST`, `PUSH_NULL`, `PUSH_TRUE`, `PUSH_FALSE` |
+| Variables | `LOAD_LOCAL`/`STORE_LOCAL`, `LOAD_CONST`, `LOAD_INPUT`, `LOAD_SERIES`, `LOAD_STATE`/`STORE_STATE`, `LOAD_GLOBAL`, `LOAD_FUNC` |
+| Objects | `GET_MEMBER`, `GET_MEMBER_SAFE` (`?.`), `SET_MEMBER`, `INDEX`, `SET_INDEX`, `NEW_ARRAY`, `NEW_OBJECT`, `NEW_STRUCT` |
+| Calls | `CALL argc`, `CALL_KW names` (named arguments) |
+| Arithmetic / logic | `ADD`, `SUB`, `MUL`, `DIV`, `MOD`, `NEG`, `NOT`, `EQ`, `NE`, `LT`, `LE`, `GT`, `GE` |
+| Control flow | `JUMP`, `JUMP_IF_FALSE`, short-circuit `JUMP_IF_FALSE_OR_POP` / `JUMP_IF_TRUE_OR_POP` / `JUMP_IF_NOT_NULL_OR_POP` (`??`), `ITER_INIT`/`ITER_NEXT`, `RETURN`, `RETURN_VALUE` |
+| Stack | `POP`, `DUP`, `DUP2` |
+
+Example listing (`./slc disasm` of [`Breakout.sl`](compiler/examples/Breakout.sl)):
+
+```text
+.chunk 5 EVENT onBar() locals=0
+  0000  LOAD_GLOBAL              7      ; close
+  0001  LOAD_SERIES              0      ; upper
+  0002  PUSH_CONST               8      ; 1
+  0003  INDEX
+  0004  GT
+  0005  JUMP_IF_FALSE            17     ; -> 0017
+  ...
+```
