@@ -18,6 +18,7 @@ import ai.strikeline.compiler.bytecode.Disassembler;
 import ai.strikeline.compiler.bytecode.SlbcModule;
 import ai.strikeline.compiler.bytecode.SlbcReader;
 import ai.strikeline.compiler.bytecode.SlbcWriter;
+import ai.strikeline.compiler.jvm.JvmCodeGenerator;
 
 class ExamplesTest {
 
@@ -27,7 +28,7 @@ class ExamplesTest {
 
     @ParameterizedTest
     @MethodSource("examples")
-    void exampleCompilesAndRoundTripsThroughSlbc(Path example) throws IOException {
+    void exampleCompilesRoundTripsAndPassesJvmVerification(Path example) throws Exception {
         CompilationResult result = new StrikeLineCompiler().compile(Files.readString(example), example.toString());
 
         assertFalse(result.hasErrors(), () -> String.join("\n", result.errors().stream().map(Object::toString).toList()));
@@ -40,5 +41,8 @@ class ExamplesTest {
 
         assertEquals(result.module(), reread);
         assertEquals(Disassembler.disassemble(result.module()), Disassembler.disassemble(reread));
+
+        String className = JvmCodeGenerator.classNameFor(example);
+        assertEquals(className, JvmTestSupport.load(result, className).getName());
     }
 }

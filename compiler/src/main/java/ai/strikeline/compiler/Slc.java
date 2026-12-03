@@ -15,6 +15,8 @@ import ai.strikeline.compiler.bytecode.SlbcModule;
 import ai.strikeline.compiler.bytecode.SlbcReader;
 import ai.strikeline.compiler.bytecode.SlbcWriter;
 import ai.strikeline.compiler.diag.Diagnostic;
+import ai.strikeline.compiler.jvm.JarPackager;
+import ai.strikeline.compiler.jvm.JvmCodeGenerator;
 
 /** Command-line entry point: {@code slc check|compile|disasm}. */
 public final class Slc {
@@ -27,15 +29,17 @@ public final class Slc {
 
             Commands:
               check   <file.sl>...              Parse and analyze; print diagnostics
-              compile <file.sl> [-o out.slbc]   Compile to StrikeLine bytecode (default: <file>.slbc)
+              compile <file.sl> [-o out]        Compile (default: <file>.slbc, or <file>.jar with --target jvm)
               disasm  <file.slbc | file.sl>     Print a bytecode listing
 
             Options:
-              -o, --output <path>   Output file for 'compile'
-              --disasm              Also print the listing after 'compile'
-              -q, --quiet           Hide info diagnostics
-              -h, --help            Show this help
-              --version             Show version
+              -t, --target <slbc|jvm>  Output format for 'compile': StrikeLine bytecode (default) or an
+                                       executable JVM jar, run with: java -jar <file>.jar [--bars data.csv]
+              -o, --output <path>      Output file for 'compile'
+              --disasm                 Also print the StrikeLine bytecode listing after 'compile'
+              -q, --quiet              Hide info diagnostics
+              -h, --help               Show this help
+              --version                Show version
 
             Exit codes: 0 = success, 1 = compilation errors, 2 = usage or I/O error
             """;
@@ -67,6 +71,7 @@ public final class Slc {
         List<Path> files = new ArrayList<>();
         Path output = null;
         boolean disasm = false;
+        boolean jvm = false;
         for (int i = 1; i < args.length; i++) {
             switch (args[i]) {
                 case "-o", "--output" -> {
@@ -74,6 +79,18 @@ public final class Slc {
                         return usageError("Missing path after " + args[i - 1]);
                     }
                     output = Path.of(args[i]);
+                }
+                case "-t", "--target" -> {
+                    if (++i >= args.length) {
+                        return usageError("Missing target after " + args[i - 1]);
+                    }
+                    switch (args[i]) {
+                        case "jvm" -> jvm = true;
+                        case "slbc" -> jvm = false;
+                        default -> {
+                            return usageError("Unknown target '" + args[i] + "' (expected slbc or jvm)");
+                        }
+                    }
                 }
                 case "--disasm" -> disasm = true;
                 case "-q", "--quiet" -> quiet = true;
@@ -92,7 +109,7 @@ public final class Slc {
         try {
             return switch (command) {
                 case "check" -> check(files);
-                case "compile" -> files.size() == 1 ? compile(files.getFirst(), output, disasm)
+                case "compile" -> files.size() == 1 ? compile(files.getFirst(), output, disasm, jvm)
                         : usageError("'compile' takes exactly one file");
                 case "disasm" -> files.size() == 1 ? disasm(files.getFirst()) : usageError("'disasm' takes exactly one file");
                 default -> usageError("Unknown command '" + command + "'");
@@ -115,20 +132,32 @@ public final class Slc {
         return status;
     }
 
-    private int compile(Path file, Path output, boolean disasm) throws IOException {
+    private int compile(Path file, Path output, boolean disasm, boolean jvm) throws IOException {
         CompilationResult result = compileFile(file);
         report(file, result);
         if (result.hasErrors()) {
             return 1;
         }
-        Path target = output != null ? output : defaultOutput(file);
-        try (OutputStream stream = Files.newOutputStream(target)) {
-            SlbcWriter.write(result.module(), stream);
+        SlbcModule module = result.module();
+        if (jvm) {
+            if (module.unitKind() == SlbcModule.UnitKind.LIBRARY) {
+                err.println("slc: " + file + " is a library; --target jvm needs a strategy or indicator to run");
+                return 1;
+            }
+            Path target = output != null ? output : defaultOutput(file, ".jar");
+            String className = JvmCodeGenerator.classNameFor(file);
+            JarPackager.write(target, className, JvmCodeGenerator.generate(module, className), VERSION);
+            out.printf("Wrote %s (main class %s). Run with: java -jar %s%n", target, className, target);
+        } else {
+            Path target = output != null ? output : defaultOutput(file, ".slbc");
+            try (OutputStream stream = Files.newOutputStream(target)) {
+                SlbcWriter.write(module, stream);
+            }
+            out.printf("Wrote %s (%d chunks, %d constants, %d bytes)%n", target, module.chunks().size(),
+                    module.constants().size(), Files.size(target));
         }
-        out.printf("Wrote %s (%d chunks, %d constants, %d bytes)%n", target, result.module().chunks().size(),
-                result.module().constants().size(), Files.size(target));
         if (disasm) {
-            out.print(Disassembler.disassemble(result.module()));
+            out.print(Disassembler.disassemble(module));
         }
         return 0;
     }
@@ -171,10 +200,10 @@ public final class Slc {
         }
     }
 
-    private static Path defaultOutput(Path file) {
+    private static Path defaultOutput(Path file, String extension) {
         String name = file.getFileName().toString();
         String base = name.endsWith(".sl") ? name.substring(0, name.length() - 3) : name;
-        return file.resolveSibling(base + ".slbc");
+        return file.resolveSibling(base + extension);
     }
 
     private int usageError(String message) {

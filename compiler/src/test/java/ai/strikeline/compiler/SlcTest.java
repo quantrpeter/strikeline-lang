@@ -54,5 +54,26 @@ class SlcTest {
         assertEquals(2, run("frobnicate", "x.sl"));
         assertEquals(2, run("compile"));
         assertEquals(2, run("check", "does-not-exist.sl"));
+        assertEquals(2, run("compile", "--target", "wasm", "x.sl"));
+    }
+
+    @Test
+    void jvmTargetWritesJarThatRunsWithJava(@TempDir Path dir) throws Exception {
+        Path jar = dir.resolve("print.jar");
+
+        assertEquals(0, run("compile", "-q", "--target", "jvm", "examples/PrintOneToTen.sl", "-o", jar.toString()));
+
+        Path java = Path.of(System.getProperty("java.home"), "bin", "java");
+        Process process = new ProcessBuilder(java.toString(), "-jar", jar.toString()).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, process.waitFor(), output);
+        assertEquals("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n", output.replace("\r\n", "\n"));
+    }
+
+    @Test
+    void jvmTargetRejectsLibraries(@TempDir Path dir) {
+        assertEquals(1, run("compile", "-q", "--target", "jvm", "examples/kalman_filter.sl", "-o",
+                dir.resolve("k.jar").toString()));
+        assertTrue(err.toString(StandardCharsets.UTF_8).contains("is a library"));
     }
 }

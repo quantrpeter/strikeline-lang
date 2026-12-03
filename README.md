@@ -754,12 +754,14 @@ decimal_lit     = NUMBER "d" ;
 
 ## 14. Compiler Implementation (`slc`)
 
-The reference compiler lives in [`compiler/`](compiler/) (Java 21+, Maven, ANTLR 4.13). It parses `.sl` source, runs semantic and lookahead-safety analysis, infers warmup bars, and emits `.slbc` bytecode for the future `slvm`.
+The reference compiler lives in [`compiler/`](compiler/) (Java 25+, Maven, ANTLR 4.13). It parses `.sl` source, runs semantic and lookahead-safety analysis, infers warmup bars, and emits either portable `.slbc` bytecode or an executable **JVM jar** that runs with plain `java`.
 
 ```text
 .sl ──► ANTLR lexer/parser ──► SemanticAnalyzer ──► WarmupAnalyzer ──► CodeGenerator ──► .slbc
         (StrikeLine.g4)        scopes, causal       bars of history    stack bytecode
-                               checks, FFI rules    per series
+                               checks, FFI rules    per series              │
+                                                                            ▼
+                                                    JvmCodeGenerator ──► Strategy.class + runtime ──► Strategy.jar
 ```
 
 ### Build & Run
@@ -772,9 +774,32 @@ mvn package                                   # builds target/slc.jar and runs t
 ./slc compile examples/MA_Crossover.sl        # writes examples/MA_Crossover.slbc
 ./slc compile examples/Breakout.sl -o out.slbc --disasm
 ./slc disasm out.slbc                         # human-readable bytecode listing
+
+# JVM target: compile to an executable jar and run it with java
+./slc compile --target jvm examples/PrintOneToTen.sl          # writes examples/PrintOneToTen.jar
+java -jar examples/PrintOneToTen.jar                          # prints 1 to 10
+
+./slc compile --target jvm examples/MA_Crossover.sl
+java -jar examples/MA_Crossover.jar --bars examples/data/sample_bars.csv --input fastPeriod=5
 ```
 
 Exit codes: `0` success, `1` compilation errors, `2` usage or I/O error. Diagnostics use `file:line:col: severity[CODE]: message` with a source excerpt and caret.
+
+### JVM Target & Runtime
+
+`--target jvm` translates every `.slbc` chunk into a static JVM method (`chunk$N`) using the JDK ClassFile API. The StrikeLine operand stack maps 1:1 onto the JVM operand stack, operators call `ai.strikeline.runtime.Rt`, and calls/literals use `invokedynamic` so each call site owns its indicator state. The jar bundles the small runtime, so `java -jar` is all that is needed. The generated class also exposes `run(String[] args, PrintStream out, PrintStream err)` for embedding.
+
+Running a strategy evaluates `const` → header parameters → `input` → `state`, calls `onInit()`, then replays bars: for each bar it checks stop-loss/take-profit, recomputes every `var` series, and — once the inferred warmup is reached — calls `onBar()` and `onTick()`. `onOrderUpdate(OrderEvent ev)` receives fills, `onExit()` runs last, and a trade summary is printed.
+
+| Option | Meaning |
+| --- | --- |
+| `--bars <file.csv>` | OHLCV bars with header `time,open,high,low,close[,volume][,vwap]` (ISO time or epoch, ascending) |
+| `--input name=value` | Override an input; validated against its `[min, max]` (repeatable) |
+| `--symbol SYM` | Symbol the bars belong to (default: first symbol in the strategy header) |
+
+Runtime semantics: values are dynamically checked; `null` is **na** and propagates through arithmetic (division by zero → na); `int / int` stays `int` when exact, otherwise `double`; `const`/`input`/`state` values are converted to their declared type. Built-ins: `print`, `alert`, maths, conversions (`int`, `double`, `decimal`, `string`, `bool`), bar series, `SMA`, `EMA`, `WMA`, `RSI`, `ATR`, `Highest`, `Lowest`, `StdDev`, `variance`, `zscore`, `crossOver`, `crossUnder`, and a paper broker (`buy`, `sell`, `closePosition`, `closeAll`, `openOrders`, `positionQty`, `positionSide`, `position`, `submitOrder` with `MARKET` orders). Orders fill at the bar close; `stopLossPips`/`takeProfitPips` use 1 pip = 0.01.
+
+Not yet supported by the JVM runtime (fails with a clear `... is not supported by the JVM runtime yet` error or warning): multi-symbol data (`barSeries`), options, `LIMIT`/`STOP`/bracket orders, `session`/`perp`/`instrument`, `std::ml`, `extern` FFI, `onSchedule`/`onOrderBook` handlers, and `risk` enforcement (limits are evaluated, not enforced). [`examples/data/sample_bars.csv`](compiler/examples/data/sample_bars.csv) is synthetic demo data, not market prices.
 
 ### Source Layout
 
@@ -785,8 +810,10 @@ Exit codes: `0` success, `1` compilation errors, `2` usage or I/O error. Diagnos
 | `sema/WarmupAnalyzer` | Bars-of-history inference for input defaults and optimizer `max` ranges |
 | `codegen/CodeGenerator` | Lowers the analyzed tree to chunks of stack bytecode |
 | `bytecode/*` | `.slbc` model, binary writer/reader, opcode set, disassembler |
+| `jvm/JvmCodeGenerator`, `jvm/JarPackager` | `.slbc` → JVM class file; executable jar with the bundled runtime |
+| `ai/strikeline/runtime/*` | JVM runtime: values & operators, built-ins, indicators, paper broker, bar replay |
 | `Slc` | Command-line interface |
-| `examples/` | Studio strategies and every multi-asset/FFI example from this document |
+| `examples/` | Studio strategies, every multi-asset/FFI example from this document, and sample bar data |
 
 ### Diagnostics
 
