@@ -1,6 +1,6 @@
 ![](/image/logo.png)
 
-# StrikeLine Language (`strikeline-lang`)
+# StrikeLine Language
 
 **StrikeLine Language™ (`.sl`)** is a statically typed, domain-specific programming language (DSL) engineered for quantitative research, backtesting, parameter optimization, and low-latency live execution across **Equities, Options, Futures, FX, and Crypto**.
 
