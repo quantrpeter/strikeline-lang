@@ -40,6 +40,28 @@ class JvmRuntimeTest {
     }
 
     @Test
+    void shortCircuitsLoopsAndDomainLiterals() throws Exception {
+        Run run = run("""
+                strategy "T" (capital = 50_000d) {
+                    state int calls = 0;
+                    fn bump() -> bool { calls += 1; return true; }
+                    onInit() {
+                        bool a = false and bump();
+                        bool b = true or bump();
+                        bool c = true and bump();
+                        string seen = "";
+                        for (x in [1, 2, 3, 4]) { if (x == 2) { continue; } if (x == 4) { break; } seen = seen + x; }
+                        print(a, b, c, calls, seen);
+                        print(5m, 50_000d, @BRK.B, 2026-12-03T14:30:00Z, true ? "y" : "n");
+                    }
+                }""", "--bars", bars("1", "2").toString());
+
+        assertEquals(0, run.status(), run.err());
+        assertTrue(run.out().startsWith("false true true 1 13\n5m 50000 @BRK.B 2026-12-03T14:30:00Z y\n"), run.out());
+        assertTrue(run.out().contains("equity: 50000.00"), run.out());
+    }
+
+    @Test
     void computesSeriesHistoryIndicatorsAndWarmup() throws Exception {
         Path bars = bars("1", "2", "3", "4", "5", "6");
 

@@ -1,4 +1,4 @@
-package ai.strikeline.compiler.jvm;
+package ai.strikeline.compiler.codegen;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -7,7 +7,6 @@ import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Enumeration;
-import java.util.List;
 import java.util.TreeMap;
 import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
@@ -24,9 +23,7 @@ import ai.strikeline.runtime.StrikeLineRuntime;
  */
 public final class JarPackager {
 
-    /** Packages the runtime needs: the runtime itself and the {@code .slbc} reader for the embedded module. */
-    private static final List<String> RUNTIME_PACKAGES = List.of("ai/strikeline/runtime/",
-            "ai/strikeline/compiler/bytecode/");
+    private static final String RUNTIME_PACKAGE = "ai/strikeline/runtime/";
 
     private JarPackager() {
     }
@@ -87,6 +84,6 @@ public final class JarPackager {
     }
 
     private static boolean isRuntimeClass(String name) {
-        return name.endsWith(".class") && RUNTIME_PACKAGES.stream().anyMatch(name::startsWith);
+        return name.endsWith(".class") && name.startsWith(RUNTIME_PACKAGE);
     }
 }

@@ -17,8 +17,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-import ai.strikeline.compiler.bytecode.Chunk;
-import ai.strikeline.compiler.bytecode.SlbcModule;
 import ai.strikeline.runtime.Values.SlSymbol;
 
 /**
@@ -37,54 +35,33 @@ public final class StrategyContext {
     private static final Set<String> RUNNABLE_EVENTS = Set.of("onInit/0", "onBar/0", "onTick/0", "onExit/0",
             "onOrderUpdate/1");
 
-    private final SlbcModule module;
+    private final StrategyDefinition definition;
+    private final MethodHandles.Lookup lookup;
     final PrintStream out;
     final PrintStream err;
-    private final MethodHandle[] chunks;
+    private final Map<String, MethodHandle> handles = new HashMap<>();
     private final Object[] consts;
     private final Object[] inputs;
     private final Object[] states;
     private final UserSeries[] series;
     private final Map<String, Object> globals;
-    private final Map<Integer, SlFunction> functions = new HashMap<>();
-    private final Set<String> externNames = new HashSet<>();
-    private final Set<String> importNames = new HashSet<>();
+    private final Map<String, SlFunction> functions = new HashMap<>();
     private List<Bar> bars = List.of();
     private int barIndex = -1;
     private PaperBroker broker = new PaperBroker(DEFAULT_CAPITAL, null);
     private SlSymbol primarySymbol;
 
-    StrategyContext(SlbcModule module, MethodHandles.Lookup lookup, PrintStream out, PrintStream err) {
-        this.module = module;
+    StrategyContext(StrategyDefinition definition, MethodHandles.Lookup lookup, PrintStream out, PrintStream err) {
+        this.definition = definition;
+        this.lookup = lookup;
         this.out = out;
         this.err = err;
-        this.chunks = new MethodHandle[module.chunks().size()];
-        for (int i = 0; i < chunks.length; i++) {
-            int params = module.chunks().get(i).params().size();
-            MethodType type = MethodType.methodType(Object.class, StrategyContext.class)
-                    .appendParameterTypes(Collections.nCopies(params, Object.class));
-            try {
-                chunks[i] = lookup.findStatic(lookup.lookupClass(), "chunk$" + i, type)
-                        .asSpreader(Object[].class, params);
-            } catch (ReflectiveOperationException e) {
-                throw new IllegalStateException("Compiled class does not match its embedded bytecode: " + e, e);
-            }
-        }
-        this.consts = new Object[module.consts().size()];
-        this.inputs = new Object[module.inputs().size()];
-        this.states = new Object[module.states().size()];
-        this.series = new UserSeries[module.series().size()];
+        this.consts = new Object[definition.consts.size()];
+        this.inputs = new Object[definition.inputs.size()];
+        this.states = new Object[definition.states.size()];
+        this.series = new UserSeries[definition.series.size()];
         for (int i = 0; i < series.length; i++) {
-            series[i] = new UserSeries(module.series().get(i));
-        }
-        module.externs().forEach(e -> externNames.add(e.name()));
-        for (SlbcModule.Import imp : module.imports()) {
-            if (imp.names().isEmpty()) {
-                String path = imp.path();
-                importNames.add(path.substring(path.lastIndexOf(':') + 1));
-            } else {
-                importNames.addAll(imp.names());
-            }
+            series[i] = new UserSeries(definition.series.get(i));
         }
         this.globals = RuntimeLibrary.create(this);
     }
@@ -108,38 +85,52 @@ public final class StrategyContext {
     }
 
     public void setState(Object value, int index) {
-        SlbcModule.Slot slot = module.states().get(index);
+        StrategyDefinition.Slot slot = definition.states.get(index);
         states[index] = Values.coerce(Rt.value(value), slot.type(), "state '" + slot.name() + "'");
     }
 
     public Object global(String name) {
         Object value = globals.get(name);
         if (value == null && !globals.containsKey(name)) {
-            String kind = externNames.contains(name) ? "Extern (FFI) function"
-                    : importNames.contains(name) ? "Imported name" : "Built-in";
+            String kind = definition.externs.contains(name) ? "Extern (FFI) function"
+                    : definition.imports.contains(name) ? "Imported name" : "Built-in";
             value = new Unsupported(name, kind);
             globals.put(name, value);
         }
         return value;
     }
 
-    public Object function(int chunk) {
-        return functions.computeIfAbsent(chunk, c -> {
-            Chunk fn = module.chunks().get(c);
-            return new SlFunction(this, c, fn.name(), fn.params().stream().map(SlbcModule.Field::name)
-                    .toArray(String[]::new));
+    public Object function(String method) {
+        return functions.computeIfAbsent(method, m -> {
+            StrategyDefinition.Function fn = definition.functions.get(m);
+            if (fn == null) {
+                throw new IllegalStateException("Compiled class does not define function method " + m);
+            }
+            return new SlFunction(this, m, fn.name(), fn.params());
         });
     }
 
     // ------------------------------------------------------------------ used by the runtime library
 
-    Object invokeChunk(int chunk, Object[] args) {
+    /** Calls a generated static method {@code method(StrategyContext, Object...)}. */
+    Object invoke(String method, Object[] args) {
+        MethodHandle handle = handles.computeIfAbsent(method, m -> resolve(m, args.length));
         try {
-            return (Object) chunks[chunk].invokeExact(this, args);
+            return (Object) handle.invokeExact(this, args);
         } catch (RuntimeException | Error e) {
             throw e;
         } catch (Throwable t) {
             throw new IllegalStateException(t);
+        }
+    }
+
+    private MethodHandle resolve(String method, int arity) {
+        MethodType type = MethodType.methodType(Object.class, StrategyContext.class)
+                .appendParameterTypes(Collections.nCopies(arity, Object.class));
+        try {
+            return lookup.findStatic(lookup.lookupClass(), method, type).asSpreader(Object[].class, arity);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Compiled class is missing method " + method + type, e);
         }
     }
 
@@ -189,8 +180,8 @@ public final class StrategyContext {
     // ------------------------------------------------------------------ lifecycle
 
     int run(Options options) {
-        if (module.unitKind() == SlbcModule.UnitKind.LIBRARY) {
-            err.println("strikeline: '" + module.unitName() + "' is a library and has no strategy to run");
+        if (definition.isLibrary()) {
+            err.println("strikeline: '" + definition.unitName + "' is a library and has no strategy to run");
             return 2;
         }
         try {
@@ -208,8 +199,8 @@ public final class StrategyContext {
         try {
             phase("const initialization", () -> {
                 for (int i = 0; i < consts.length; i++) {
-                    SlbcModule.Slot c = module.consts().get(i);
-                    consts[i] = Values.coerce(Rt.value(invokeChunk(c.chunk(), NO_ARGS)), c.type(),
+                    StrategyDefinition.Slot c = definition.consts.get(i);
+                    consts[i] = Values.coerce(Rt.value(invoke(c.method(), NO_ARGS)), c.type(),
                             "const '" + c.name() + "'");
                 }
             });
@@ -222,8 +213,8 @@ public final class StrategyContext {
             }
             phase("state initialization", () -> {
                 for (int i = 0; i < states.length; i++) {
-                    SlbcModule.Slot s = module.states().get(i);
-                    states[i] = Values.coerce(Rt.value(invokeChunk(s.chunk(), NO_ARGS)), s.type(),
+                    StrategyDefinition.Slot s = definition.states.get(i);
+                    states[i] = Values.coerce(Rt.value(invoke(s.method(), NO_ARGS)), s.type(),
                             "state '" + s.name() + "'");
                 }
             });
@@ -231,7 +222,7 @@ public final class StrategyContext {
             warnUnrunnableEvents();
 
             callEvent("onInit");
-            int warmup = Math.max(0, module.warmupBars());
+            int warmup = Math.max(0, definition.warmupBars);
             for (int i = 0; i < bars.size(); i++) {
                 barIndex = i;
                 broker.onBar(bars.get(i));
@@ -274,8 +265,8 @@ public final class StrategyContext {
 
     private void configureAccount(String symbolOverride) {
         Map<String, Object> header = new LinkedHashMap<>();
-        for (SlbcModule.NamedChunk h : module.headerParams()) {
-            header.put(h.name(), Rt.value(invokeChunk(h.chunk(), NO_ARGS)));
+        for (StrategyDefinition.Named h : definition.header) {
+            header.put(h.name(), Rt.value(invoke(h.method(), NO_ARGS)));
         }
         Object capital = header.get("capital");
         double startingCapital = Values.isNumber(capital) ? Values.toDouble(capital) : DEFAULT_CAPITAL;
@@ -291,7 +282,7 @@ public final class StrategyContext {
     }
 
     private void initializeInputs(Map<String, String> overrides) {
-        List<String> names = module.inputs().stream().map(SlbcModule.Input::name).toList();
+        List<String> names = definition.inputs.stream().map(StrategyDefinition.Input::name).toList();
         for (String name : overrides.keySet()) {
             if (!names.contains(name)) {
                 throw new IllegalArgumentException("Unknown input '" + name + "'"
@@ -299,11 +290,11 @@ public final class StrategyContext {
             }
         }
         for (int i = 0; i < inputs.length; i++) {
-            SlbcModule.Input in = module.inputs().get(i);
+            StrategyDefinition.Input in = definition.inputs.get(i);
             String what = "input '" + in.name() + "'";
             if (!overrides.containsKey(in.name())) {
                 int index = i;
-                phase(what, () -> inputs[index] = Values.coerce(Rt.value(invokeChunk(in.defaultChunk(), NO_ARGS)),
+                phase(what, () -> inputs[index] = Values.coerce(Rt.value(invoke(in.method(), NO_ARGS)),
                         in.type(), what));
                 continue;
             }
@@ -317,13 +308,13 @@ public final class StrategyContext {
         }
     }
 
-    private void checkRange(SlbcModule.Input in, Object value) {
+    private void checkRange(StrategyDefinition.Input in, Object value) {
         for (String bound : List.of("min", "max")) {
-            Integer chunk = in.metaChunks().get(bound);
-            if (chunk == null || !Values.isNumber(value)) {
+            String method = in.meta().get(bound);
+            if (method == null || !Values.isNumber(value)) {
                 continue;
             }
-            Object limit = Rt.value(invokeChunk(chunk, NO_ARGS));
+            Object limit = Rt.value(invoke(method, NO_ARGS));
             boolean outside = bound.equals("min") ? Rt.truthy(Rt.lt(value, limit)) : Rt.truthy(Rt.gt(value, limit));
             if (outside) {
                 throw new SlRuntimeException("Input '" + in.name() + "' = " + Values.format(value) + " is outside its "
@@ -333,31 +324,31 @@ public final class StrategyContext {
     }
 
     private void checkRisk() {
-        if (module.risk().isEmpty()) {
+        if (definition.risk.isEmpty()) {
             return;
         }
-        for (SlbcModule.NamedChunk r : module.risk()) {
-            invokeChunk(r.chunk(), NO_ARGS);
+        for (StrategyDefinition.Named r : definition.risk) {
+            invoke(r.method(), NO_ARGS);
         }
-        err.println("warning: risk limits (" + String.join(", ", module.risk().stream().map(SlbcModule.NamedChunk::name)
+        err.println("warning: risk limits (" + String.join(", ", definition.risk.stream().map(StrategyDefinition.Named::name)
                 .toList()) + ") are evaluated but not enforced by the JVM runtime yet");
     }
 
     private void warnUnrunnableEvents() {
         Set<String> reported = new HashSet<>();
-        for (SlbcModule.Event e : module.events()) {
-            String key = e.name() + "/" + module.chunks().get(e.chunk()).params().size();
+        for (StrategyDefinition.Event e : definition.events) {
+            String key = e.name() + "/" + e.arity();
             if (!RUNNABLE_EVENTS.contains(key) && reported.add(key)) {
                 err.println("warning: " + e.name() + " handler"
-                        + (module.chunks().get(e.chunk()).params().isEmpty() ? "" : " with parameters")
+                        + (e.arity() == 0 ? "" : " with parameters")
                         + " is not run by the JVM runtime yet");
             }
         }
     }
 
-    private SlbcModule.Event event(String name, int arity) {
-        for (SlbcModule.Event e : module.events()) {
-            if (e.name().equals(name) && module.chunks().get(e.chunk()).params().size() == arity) {
+    private StrategyDefinition.Event event(String name, int arity) {
+        for (StrategyDefinition.Event e : definition.events) {
+            if (e.name().equals(name) && e.arity() == arity) {
                 return e;
             }
         }
@@ -365,21 +356,21 @@ public final class StrategyContext {
     }
 
     private void callEvent(String name) {
-        SlbcModule.Event e = event(name, 0);
+        StrategyDefinition.Event e = event(name, 0);
         if (e != null) {
-            phase(name, () -> invokeChunk(e.chunk(), NO_ARGS));
+            phase(name, () -> invoke(e.method(), NO_ARGS));
         }
     }
 
     private void dispatchOrderEvents() {
-        SlbcModule.Event handler = event("onOrderUpdate", 1);
+        StrategyDefinition.Event handler = event("onOrderUpdate", 1);
         for (int round = 0; round < 1_000; round++) {
             List<Values.SlRecord> pending = broker.drainEvents();
             if (pending.isEmpty() || handler == null) {
                 return;
             }
             for (Values.SlRecord ev : pending) {
-                phase("onOrderUpdate", () -> invokeChunk(handler.chunk(), new Object[] {ev}));
+                phase("onOrderUpdate", () -> invoke(handler.method(), new Object[] {ev}));
             }
         }
         throw new SlRuntimeException("onOrderUpdate keeps placing orders (stopped after 1000 rounds)" + barSuffix());
@@ -392,7 +383,7 @@ public final class StrategyContext {
         double unrealized = broker.unrealized(close);
         double net = broker.realized() + unrealized;
         out.println();
-        out.printf(Locale.ROOT, "== %s: %d bars (%s .. %s), warmup %d ==%n", module.unitName(), bars.size(),
+        out.printf(Locale.ROOT, "== %s: %d bars (%s .. %s), warmup %d ==%n", definition.unitName, bars.size(),
                 bars.getFirst().time(), bars.getLast().time(), warmup);
         out.printf(Locale.ROOT, "Closed trades: %d  wins: %d  losses: %d  win rate: %s%n", trades.size(), wins,
                 trades.size() - wins, trades.isEmpty() ? "n/a" : String.format(Locale.ROOT, "%.1f%%", 100.0 * wins / trades.size()));
@@ -416,7 +407,7 @@ public final class StrategyContext {
         }
         s.computing = true;
         try {
-            Object v = Values.coerce(Rt.value(invokeChunk(s.chunk, NO_ARGS)), s.type, "series '" + s.name + "'");
+            Object v = Values.coerce(Rt.value(invoke(s.method, NO_ARGS)), s.type, "series '" + s.name + "'");
             s.history.add(v);
             s.computedBar = barIndex;
         } finally {
@@ -428,15 +419,15 @@ public final class StrategyContext {
 
         final String name;
         final String type;
-        final int chunk;
+        final String method;
         final List<Object> history = new ArrayList<>();
         int computedBar = -1;
         boolean computing;
 
-        UserSeries(SlbcModule.Series declaration) {
+        UserSeries(StrategyDefinition.Slot declaration) {
             this.name = declaration.name();
             this.type = declaration.type();
-            this.chunk = declaration.chunk();
+            this.method = declaration.method();
         }
 
         @Override

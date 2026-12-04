@@ -1,16 +1,12 @@
 package ai.strikeline.runtime;
 
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.io.PrintStream;
+import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
-import java.nio.charset.StandardCharsets;
+import java.lang.invoke.MethodType;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
-
-import ai.strikeline.compiler.bytecode.SlbcModule;
-import ai.strikeline.compiler.bytecode.SlbcReader;
 
 /** Entry point used by the {@code main} method of every compiled StrikeLine class. */
 public final class StrikeLineRuntime {
@@ -30,8 +26,8 @@ public final class StrikeLineRuntime {
     private StrikeLineRuntime() {
     }
 
-    public static void launch(MethodHandles.Lookup lookup, String bytecode, String[] args) {
-        int status = run(lookup, bytecode, args, System.out, System.err);
+    public static void launch(MethodHandles.Lookup lookup, String[] args) {
+        int status = run(lookup, args, System.out, System.err);
         System.out.flush();
         if (status != 0) {
             System.exit(status);
@@ -41,10 +37,9 @@ public final class StrikeLineRuntime {
     /**
      * Runs a compiled strategy.
      *
-     * @param bytecode the strategy's {@code .slbc} module, one char per byte (ISO-8859-1)
+     * @param lookup full-privilege lookup of the compiled class, used to call its generated methods
      */
-    public static int run(MethodHandles.Lookup lookup, String bytecode, String[] args, PrintStream out,
-                          PrintStream err) {
+    public static int run(MethodHandles.Lookup lookup, String[] args, PrintStream out, PrintStream err) {
         Path bars = null;
         String symbol = null;
         Map<String, String> inputs = new LinkedHashMap<>();
@@ -78,14 +73,16 @@ public final class StrikeLineRuntime {
             }
         }
 
-        SlbcModule module;
+        StrategyDefinition definition = new StrategyDefinition();
         try {
-            module = SlbcReader.read(new ByteArrayInputStream(bytecode.getBytes(StandardCharsets.ISO_8859_1)));
-        } catch (IOException e) {
-            err.println("strikeline: corrupt embedded bytecode: " + e.getMessage());
+            MethodHandle define = lookup.findStatic(lookup.lookupClass(), "$define",
+                    MethodType.methodType(void.class, StrategyDefinition.class));
+            define.invokeExact(definition);
+        } catch (Throwable e) {
+            err.println("strikeline: " + lookup.lookupClass().getName() + " is not a compiled StrikeLine class: " + e);
             return 3;
         }
-        return new StrategyContext(module, lookup, out, err).run(new StrategyContext.Options(bars, inputs, symbol));
+        return new StrategyContext(definition, lookup, out, err).run(new StrategyContext.Options(bars, inputs, symbol));
     }
 
     private static int usage(PrintStream err, String message) {

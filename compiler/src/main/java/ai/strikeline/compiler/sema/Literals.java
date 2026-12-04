@@ -49,19 +49,6 @@ public final class Literals {
         return Math.multiplyExact(amount, unit);
     }
 
-    /** Renders nanoseconds back to the largest exact unit, e.g. {@code 300000000000 → 5m}. */
-    public static String formatDuration(long nanos) {
-        long[] units = {604_800_000_000_000L, 86_400_000_000_000L, 3_600_000_000_000L, 60_000_000_000L,
-                1_000_000_000L, 1_000_000L, 1_000L};
-        String[] names = {"w", "d", "h", "m", "s", "ms", "us"};
-        for (int i = 0; i < units.length; i++) {
-            if (nanos != 0 && nanos % units[i] == 0) {
-                return (nanos / units[i]) + names[i];
-            }
-        }
-        return nanos + "ns";
-    }
-
     /** Optimal-string-alignment distance (adjacent transpositions cost 1), used for "did you mean" suggestions. */
     public static int editDistance(String a, String b) {
         int[][] d = new int[a.length() + 1][b.length() + 1];

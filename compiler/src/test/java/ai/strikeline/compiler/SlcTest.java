@@ -24,20 +24,6 @@ class SlcTest {
     }
 
     @Test
-    void compileWritesSlbcThatDisassemblesFromDisk(@TempDir Path dir) throws IOException {
-        Path source = dir.resolve("MA.sl");
-        Files.copy(Path.of("examples/MA_Crossover.sl"), source);
-
-        assertEquals(0, run("compile", "-q", source.toString()));
-        Path slbc = dir.resolve("MA.slbc");
-        assertTrue(Files.exists(slbc));
-
-        out.reset();
-        assertEquals(0, run("disasm", slbc.toString()));
-        assertTrue(out.toString(StandardCharsets.UTF_8).contains("strategy \"MA Crossover\"  warmup=31 bars"));
-    }
-
-    @Test
     void checkReturnsOneAndPrintsCaretOnErrors(@TempDir Path dir) throws IOException {
         Path source = dir.resolve("bad.sl");
         Files.writeString(source, "strategy \"T\" {\n    onBar() { double x = close[-1]; }\n}\n");
@@ -54,14 +40,16 @@ class SlcTest {
         assertEquals(2, run("frobnicate", "x.sl"));
         assertEquals(2, run("compile"));
         assertEquals(2, run("check", "does-not-exist.sl"));
-        assertEquals(2, run("compile", "--target", "wasm", "x.sl"));
+        assertEquals(2, run("compile", "--target", "jvm", "x.sl"));
     }
 
     @Test
-    void jvmTargetWritesJarThatRunsWithJava(@TempDir Path dir) throws Exception {
-        Path jar = dir.resolve("print.jar");
+    void compileWritesJarThatRunsWithJava(@TempDir Path dir) throws Exception {
+        Path source = dir.resolve("PrintOneToTen.sl");
+        Files.copy(Path.of("examples/PrintOneToTen.sl"), source);
 
-        assertEquals(0, run("compile", "-q", "--target", "jvm", "examples/PrintOneToTen.sl", "-o", jar.toString()));
+        assertEquals(0, run("compile", "-q", source.toString()));
+        Path jar = dir.resolve("PrintOneToTen.jar");
 
         Path java = Path.of(System.getProperty("java.home"), "bin", "java");
         Process process = new ProcessBuilder(java.toString(), "-jar", jar.toString()).redirectErrorStream(true).start();
@@ -71,8 +59,8 @@ class SlcTest {
     }
 
     @Test
-    void jvmTargetRejectsLibraries(@TempDir Path dir) {
-        assertEquals(1, run("compile", "-q", "--target", "jvm", "examples/kalman_filter.sl", "-o",
+    void compileRejectsLibraries(@TempDir Path dir) {
+        assertEquals(1, run("compile", "-q", "examples/kalman_filter.sl", "-o",
                 dir.resolve("k.jar").toString()));
         assertTrue(err.toString(StandardCharsets.UTF_8).contains("is a library"));
     }

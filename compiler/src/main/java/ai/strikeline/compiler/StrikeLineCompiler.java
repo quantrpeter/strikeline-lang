@@ -3,8 +3,7 @@ package ai.strikeline.compiler;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
 
-import ai.strikeline.compiler.bytecode.SlbcModule;
-import ai.strikeline.compiler.codegen.CodeGenerator;
+import ai.strikeline.compiler.codegen.JvmCodeGenerator;
 import ai.strikeline.compiler.diag.DiagnosticCollector;
 import ai.strikeline.compiler.parser.StrikeLineLexer;
 import ai.strikeline.compiler.parser.StrikeLineParser;
@@ -12,10 +11,15 @@ import ai.strikeline.compiler.sema.AnalysisResult;
 import ai.strikeline.compiler.sema.SemanticAnalyzer;
 import ai.strikeline.compiler.sema.WarmupAnalyzer;
 
-/** Compiler pipeline: parse → semantic analysis → warmup inference → bytecode generation. */
+/** Compiler pipeline: parse → semantic analysis → warmup inference → JVM class generation. */
 public final class StrikeLineCompiler {
 
+    /** Compiles to a class named after the source file (see {@link JvmCodeGenerator#classNameFor}). */
     public CompilationResult compile(String source, String sourceName) {
+        return compile(source, sourceName, JvmCodeGenerator.classNameFor(sourceName));
+    }
+
+    public CompilationResult compile(String source, String sourceName, String className) {
         DiagnosticCollector diags = new DiagnosticCollector(sourceName);
 
         StrikeLineLexer lexer = new StrikeLineLexer(CharStreams.fromString(source, sourceName));
@@ -26,12 +30,12 @@ public final class StrikeLineCompiler {
         parser.addErrorListener(diags);
         StrikeLineParser.ProgramContext tree = parser.program();
         if (diags.hasErrors()) {
-            return new CompilationResult(sourceName, diags.diagnostics(), null, null);
+            return failed(sourceName, diags, className);
         }
 
         AnalysisResult analysis = new SemanticAnalyzer(diags).analyze(tree);
         if (diags.hasErrors()) {
-            return new CompilationResult(sourceName, diags.diagnostics(), null, null);
+            return failed(sourceName, diags, className);
         }
 
         WarmupAnalyzer.Result warmup = new WarmupAnalyzer(analysis, diags).analyze();
@@ -39,8 +43,13 @@ public final class StrikeLineCompiler {
             diags.info(analysis.unit, "I0001", warmupMessage(warmup));
         }
 
-        SlbcModule module = new CodeGenerator(analysis, warmup, sourceName).generate();
-        return new CompilationResult(sourceName, diags.diagnostics(), module, warmup);
+        byte[] classFile = JvmCodeGenerator.generate(analysis, warmup, sourceName, className);
+        return new CompilationResult(sourceName, diags.diagnostics(), className, classFile, analysis.unit == null,
+                warmup);
+    }
+
+    private static CompilationResult failed(String sourceName, DiagnosticCollector diags, String className) {
+        return new CompilationResult(sourceName, diags.diagnostics(), className, null, false, null);
     }
 
     private static String warmupMessage(WarmupAnalyzer.Result warmup) {

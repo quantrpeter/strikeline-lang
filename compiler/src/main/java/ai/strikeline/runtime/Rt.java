@@ -283,6 +283,11 @@ public final class Rt {
         };
     }
 
+    /** True when the value (or a series' current value) is na; used by {@code ??}. */
+    public static boolean isNa(Object v) {
+        return value(v) == null;
+    }
+
     public static Object not(Object v) {
         return Boolean.valueOf(!truthy(v));
     }

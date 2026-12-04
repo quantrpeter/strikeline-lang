@@ -4,7 +4,7 @@
 
 **StrikeLine Language™ (`.sl`)** is a statically typed, domain-specific programming language (DSL) engineered for quantitative research, backtesting, parameter optimization, and low-latency live execution across **Equities, Options, Futures, FX, and Crypto**.
 
-StrikeLine compiles `.sl` source files to portable **StrikeLine Bytecode (`.slbc`)** executed by a deterministic virtual machine, with an optional **Rust/LLVM JIT backend** for high-throughput walk-forward optimization and tick-level execution. A single `.sl` file runs unmodified across historical tick/bar replay, paper trading, and live broker routing.
+StrikeLine compiles `.sl` source files directly to **JVM bytecode**, packaged as an executable jar with the StrikeLine runtime; the JVM's JIT compiler turns hot strategy code into native machine code for walk-forward optimization and tick-level execution. A single `.sl` file runs unmodified across historical tick/bar replay, paper trading, and live broker routing.
 
 ---
 
@@ -19,7 +19,7 @@ StrikeLine compiles `.sl` source files to portable **StrikeLine Bytecode (`.slbc
 7. [Syntax Specification](#7-syntax-specification)
 8. [Execution, Orders & Risk Guardrails](#8-execution-orders--risk-guardrails)
 9. [Modules, Standard Library & External Library Calling (FFI)](#9-modules-standard-library--external-library-calling-ffi)
-10. [Compiler, Bytecode VM & JIT Architecture](#10-compiler-bytecode-vm--jit-architecture)
+10. [Compiler & JVM Runtime Architecture](#10-compiler--jvm-runtime-architecture)
 11. [Complete Multi-Asset Strategy Examples](#11-complete-multi-asset-strategy-examples)
 12. [Formal Grammar Summary (EBNF)](#12-formal-grammar-summary-ebnf)
 13. [Tooling & Implementation Roadmap](#13-tooling--implementation-roadmap)
@@ -56,8 +56,8 @@ Algorithmic traders currently face a painful split-brain problem:
 | **No Lookahead Bias by Construction** | `series<T>` causal indexing prevents subtle future-data leaks common in DataFrame/array research scripts. |
 | **Zero-GC Hot Path** | Time-series data is stored in pre-allocated circular ring buffers (`Struct-of-Arrays`). `onTick()` and `onBar()` run with zero heap allocations. |
 | **Multi-Asset Native** | Built-in awareness of trading sessions, contract multipliers, option chains/Greeks, FX pip math, and fractional crypto quantities without third-party wrappers. |
-| **Built-In Pre-Trade Risk Engine** | `risk { ... }` blocks compile into runtime kill-switches (max daily loss, max drawdown, fat-finger notional limits) enforced *before* orders leave the VM. |
-| **Sub-Microsecond Optimization via JIT** | Bytecode compiles rapidly (~ms) for interactive studio iteration, while the LLVM/Cranelift JIT compiles hot parameter sweeps to native machine code across CPU cores. |
+| **Built-In Pre-Trade Risk Engine** | `risk { ... }` blocks compile into runtime kill-switches (max daily loss, max drawdown, fat-finger notional limits) enforced *before* orders leave the runtime. |
+| **JVM Performance & Portability** | Strategies compile in milliseconds to standard JVM bytecode; HotSpot's JIT compiles hot handlers and indicator updates to native code, and the same jar runs anywhere Java runs. |
 | **Ergonomic Domain Conciseness** | A complete, risk-guarded crossover or option-spread strategy takes 25–50 lines instead of 400+ lines of boilerplate broker/event plumbing. |
 
 ### Cons & Mitigations
@@ -65,9 +65,9 @@ Algorithmic traders currently face a painful split-brain problem:
 | Limitation / Risk | Impact | Architectural Mitigation |
 | --- | --- | --- |
 | **Smaller Ecosystem vs. Python/C++** | Users cannot `pip install` arbitrary data-science packages directly inside pure `.sl` code. | Ship a rich `std::*` quant library, native **ONNX runtime** (`std::ml`) for trained PyTorch/XGBoost models, **C/Rust FFI**, and an IPC **Python bridge** for research/slow-path signals. |
-| **New Language & Toolchain Burden** | Maintaining a custom compiler, VM, formatter, debugger, and LSP requires sustained engineering investment. | Keep core grammar small and C/TypeScript-familiar; build compiler in Rust using modular passes (`slc`, `slvm`, `sl-lsp`). |
+| **New Language & Toolchain Burden** | Maintaining a custom compiler, runtime library, formatter, debugger, and LSP requires sustained engineering investment. | Keep core grammar small and C/TypeScript-familiar; target the JVM instead of a custom VM (it supplies verification, GC and JIT); build the compiler with modular passes (`slc`, `sl-lsp`). |
 | **FFI Can Break Determinism / Sandbox** | Calling an external C/Python function that reads wall-clock time, network, or global state can make backtests non-reproducible. | Require explicit `#[impure]` annotations on non-deterministic FFI imports; sandbox pure cloud/marketplace builds with capability flags (`--deny-impure-ffi`). |
-| **Not a General-Purpose Application Language** | Poor fit for building web servers, UIs, or arbitrary file/database ETL pipelines. | Keep scope strictly focused on market data ingestion, signal computation, portfolio construction, and execution; embed VM inside host platforms (e.g., StrikeLine Studio). |
+| **Not a General-Purpose Application Language** | Poor fit for building web servers, UIs, or arbitrary file/database ETL pipelines. | Keep scope strictly focused on market data ingestion, signal computation, portfolio construction, and execution; embed the JVM runtime inside host platforms (e.g., StrikeLine Studio). |
 | **Ring-Buffer Window Sizing** | Unbounded historical lookbacks (`close[n]` where `n` is dynamic and huge) conflict with fixed-memory circular buffers. | Static lookback inference computes buffer sizes at compile time, with explicit `#[max_bars_back(5000)]` overrides when dynamic indices are used. |
 
 ---
@@ -82,7 +82,7 @@ Algorithmic traders currently face a painful split-brain problem:
 | **Fixed-point `decimal` money math** | Built-in (`100.25d`) | Float only | Float (`double`) | Slow (`Decimal`) | External crate/lib |
 | **External library calling (FFI / ML)** | C/Rust ABI + ONNX + Python RPC | None | DLL imports (Windows) | Native ecosystem | Native ecosystem |
 | **Compile-time lookahead checks** | Yes | Partial | No | No | No |
-| **Execution latency (`onTick`)** | ~1–10 µs (VM) / <1 µs (JIT) | Cloud-throttled | ~5–20 µs | ~50–500 µs | <0.5 µs |
+| **Execution latency (`onTick`)** | µs-range target (JIT-compiled JVM bytecode) | Cloud-throttled | ~5–20 µs | ~50–500 µs | <0.5 µs |
 
 ---
 
@@ -340,7 +340,7 @@ A core design goal of StrikeLine is rich extensibility without sacrificing deter
 
 ### Tier 1: Built-In Standard Library (`std::*`)
 
-Zero-overhead intrinsics implemented directly in Rust inside the StrikeLine runtime:
+Intrinsics implemented in Java inside the StrikeLine runtime (and JIT-compiled with the strategy):
 
 - `std::ta` — Technical Analysis (`SMA`, `EMA`, `WMA`, `VWAP`, `RSI`, `MACD`, `ATR`, `BollingerBands`, `Supertrend`, `Donchian`, `Ichimoku`, `Highest`, `Lowest`, `crossOver`, `crossUnder`). *(Core indicators like `SMA`, `EMA`, `RSI`, `Highest`, `Lowest`, `crossOver`, `crossUnder` are preluded into global scope for convenience.)*
 - `std::stats` — Rolling `zscore`, `stddev`, `variance`, `correlation`, `covariance`, `olsBeta`, `halfLife`, `hurstExponent`, `adfStat`.
@@ -421,7 +421,7 @@ strategy "Rust FFI StatArb" {
 
 ### Tier 4: Native ONNX Machine Learning Runtime (`std::ml`)
 
-Instead of embedding a slow Python interpreter in the live trading loop, quantitative researchers train models in Python (`PyTorch`, `LightGBM`, `XGBoost`, `scikit-learn`), export them to `.onnx`, and execute deterministic, sub-millisecond inference natively inside the StrikeLine VM:
+Instead of embedding a slow Python interpreter in the live trading loop, quantitative researchers train models in Python (`PyTorch`, `LightGBM`, `XGBoost`, `scikit-learn`), export them to `.onnx`, and execute deterministic, sub-millisecond inference natively inside the StrikeLine runtime:
 
 ```sl
 import std::ml;
@@ -459,42 +459,41 @@ extern "python" from "research.regime_hmm" {
 
 ---
 
-## 10. Compiler, Bytecode VM & JIT Architecture
+## 10. Compiler & JVM Runtime Architecture
+
+StrikeLine compiles straight to **JVM bytecode**. There is no custom bytecode format or VM: the JVM provides class verification, garbage collection, and JIT compilation of hot paths (indicator updates, `onTick`, parameter sweeps) to native machine code.
 
 ```text
   Source (.sl)  +  Imported Packages (strikeline.toml)
        │
        ▼
 ┌──────────────────────────────────────────────────────────┐
-│  1. Frontend (slc-parser)                                │
-│     Lexer  ──►  Recursive-Descent Parser  ──►  Typed AST │
+│  1. Frontend (slc)                                       │
+│     ANTLR lexer  ──►  parser  ──►  parse tree            │
 └───────────────────────────┬──────────────────────────────┘
                             ▼
 ┌──────────────────────────────────────────────────────────┐
-│  2. Static Semantic & Quant Safety Passes (slc-sema)     │
-│     • Type checking & decimal/double coercion rules      │
+│  2. Static Semantic & Quant Safety Passes                │
+│     • Name resolution, type and decimal/double rules     │
 │     • Causal series check (reject negative offsets)      │
 │     • Static warmup & ring-buffer window size inference  │
 │     • Indicator common-subexpression deduplication (CSE) │
 └───────────────────────────┬──────────────────────────────┘
                             ▼
 ┌──────────────────────────────────────────────────────────┐
-│  3. Portable Bytecode Artifact (.slbc)                   │
-│     • Constant pool + Input schema (for UI / Optimizer)  │
-│     • Series DAG table + Event handler bytecode blocks   │
-└─────────────┬───────────────────────────────┬────────────┘
-              │ (Interactive / Live)          │ (Grid / Genetic Sweeps)
-              ▼                               ▼
-┌──────────────────────────────┐ ┌─────────────────────────────────┐
-│  4a. StrikeLine Register VM  │ │  4b. Rust / LLVM JIT Backend    │
-│  • Fast startup (<2 ms)      │ │  • Compiles .slbc -> native     │
-│  • Deterministic gas metering│ │    AVX2 / NEON machine code     │
-│  • Time-travel debug hooks   │ │  • 10,000+ backtests/sec        │
-└─────────────┬────────────────┘ └────────────────┬────────────────┘
-              └─────────────────┬─────────────────┘
-                                ▼
+│  3. JVM Code Generation (JDK ClassFile API)              │
+│     • One static method per handler, fn and initializer  │
+│     • invokedynamic call sites own indicator state       │
+│     • $define() registers inputs/series/state/events     │
+└───────────────────────────┬──────────────────────────────┘
+                            ▼
+┌──────────────────────────────────────────────────────────┐
+│  4. Executable jar = strategy class + StrikeLine runtime │
+│     java -jar Strategy.jar  (HotSpot JIT → native code)  │
+└───────────────────────────┬──────────────────────────────┘
+                            ▼
 ┌──────────────────────────────────────────────────────────────────┐
-│  5. Unified Execution Host & Risk Supervisor                     │
+│  5. Execution Host & Risk Supervisor (runtime library)           │
 │     • Pre-trade `risk {}` guardrails                             │
 │     • Pluggable Venue Adapters:                                  │
 │       [Historical Sim] [Paper Engine] [Alpaca] [IBKR] [Crypto]   │
@@ -504,7 +503,7 @@ extern "python" from "research.regime_hmm" {
 ### Key Runtime Optimizations
 
 1. **Automatic Indicator Deduplication (CSE)**: If a strategy calls `SMA(close, 20)` in three helper functions, the Series DAG pass hoists and computes it once per bar in $O(1)$ incremental time.
-2. **Vectorized + Event-Driven Hybrid Optimizer**: Pure indicator DAG nodes shared across 5,000 parameter combinations are evaluated once in SIMD batches before running the lightweight per-parameter state machine.
+2. **JIT-Friendly Code Shape**: Each handler is a small static method and each indicator call is its own `invokedynamic` site, so HotSpot can inline and specialize hot paths; parameter sweeps run many strategy instances in parallel threads of one JVM.
 3. **Deterministic State Snapshotting**: All `state` variables and open order trackers serialize to compact binary checkpoints, allowing live strategies to hot-restart after container deploys without losing position state.
 
 ---
@@ -730,9 +729,8 @@ decimal_lit     = NUMBER "d" ;
 
 | Binary / Crate | Responsibility |
 | --- | --- |
-| `slc` | Compiler frontend, static causal/type analyzer, and `.slbc` bytecode emitter |
-| `slvm` | Deterministic embeddable bytecode VM + Risk Supervisor + Ring-buffer runtime |
-| `sljit` | Optional Cranelift / LLVM JIT backend for multi-core parameter sweeps & HFT execution |
+| `slc` | Compiler: static causal/type analyzer and JVM bytecode emitter (executable jars) |
+| StrikeLine runtime | JVM library bundled into every jar: bar replay, indicators, paper broker, Risk Supervisor |
 | `slrun` | CLI runner for backtesting (`slrun backtest`), walk-forward optimization (`slrun optimize`), paper, and live execution |
 | `slpkg` | Package manager & lockfile resolver (`strikeline.toml` / `strikeline.lock`) |
 | `sl-lsp` | Language Server Protocol (hover docs, diagnostics, autocomplete, inline warmup hints) for StrikeLine Studio & VS Code |
@@ -740,28 +738,26 @@ decimal_lit     = NUMBER "d" ;
 
 ### Phased Delivery Roadmap
 
-- **Phase 1 — Core Compiler & Studio Parity (`v0.1`)** — compiler frontend + `.slbc` emitter implemented in [`compiler/`](compiler/) (see [§14](#14-compiler-implementation-slc))
-  - Lexer, parser, AST, type checker, causal `series<T>` verifier, `.slbc` bytecode compiler.
+- **Phase 1 — Core Compiler & Studio Parity (`v0.1`)** — implemented in [`compiler/`](compiler/) (see [§14](#14-compiler-implementation-slc))
+  - Lexer, parser, semantic checks, causal `series<T>` verifier, JVM bytecode generation and bar-replay runtime.
   - Full compatibility with StrikeLine Studio `.sl` strategies (`strategy`, `input`, `var`, `onTick`, `onBar`, `SMA`/`EMA`/`RSI`/`Highest`/`Lowest`/`crossOver`/`crossUnder`, `buy`/`sell`/`closePosition`).
 - **Phase 2 — Multi-Asset Runtime & Risk Supervisor (`v0.3`)**
   - `decimal` fixed-point engine, `risk { ... }` supervisor, Equities/FX/Crypto/Futures symbology, `submitOrder` / `submitBracket`, Alpaca + IBKR + Crypto WebSocket/REST venue adapters.
 - **Phase 3 — Options Engine & Package Ecosystem (`v0.6`)**
   - `optionChain`, Black-Scholes/American pricing & Greeks (`std::options`), multi-leg `submitCombo`, `.sl` `import`/`export` module resolver (`slpkg`), and `sl-lsp`.
-- **Phase 4 — Native FFI, ONNX ML & JIT Optimizer (`v1.0`)**
-  - `extern "C"` zero-copy slice FFI, `std::ml` ONNX runtime, `extern "python"` cached research bridge, and Cranelift/LLVM JIT multi-core optimizer.
+- **Phase 4 — Native FFI, ONNX ML & Parallel Optimizer (`v1.0`)**
+  - `extern "C"` FFI (Java Foreign Function & Memory API), `std::ml` ONNX runtime, `extern "python"` cached research bridge, and a multi-threaded parameter optimizer.
 
 ---
 
 ## 14. Compiler Implementation (`slc`)
 
-The reference compiler lives in [`compiler/`](compiler/) (Java 25+, Maven, ANTLR 4.13). It parses `.sl` source, runs semantic and lookahead-safety analysis, infers warmup bars, and emits either portable `.slbc` bytecode or an executable **JVM jar** that runs with plain `java`.
+The reference compiler lives in [`compiler/`](compiler/) (Java 25+, Maven, ANTLR 4.13). It parses `.sl` source, runs semantic and lookahead-safety analysis, infers warmup bars, and emits **JVM bytecode** packaged as an executable jar that runs with plain `java`.
 
 ```text
-.sl ──► ANTLR lexer/parser ──► SemanticAnalyzer ──► WarmupAnalyzer ──► CodeGenerator ──► .slbc
-        (StrikeLine.g4)        scopes, causal       bars of history    stack bytecode
-                               checks, FFI rules    per series              │
-                                                                            ▼
-                                                    JvmCodeGenerator ──► Strategy.class + runtime ──► Strategy.jar
+.sl ──► ANTLR lexer/parser ──► SemanticAnalyzer ──► WarmupAnalyzer ──► JvmCodeGenerator ──► Strategy.class + runtime ──► Strategy.jar
+        (StrikeLine.g4)        scopes, causal       bars of history
+                               checks, FFI rules    per series
 ```
 
 ### Build & Run
@@ -771,23 +767,20 @@ cd compiler
 mvn package                                   # builds target/slc.jar and runs the test suite
 
 ./slc check examples/*.sl                     # diagnostics only
-./slc compile examples/MA_Crossover.sl        # writes examples/MA_Crossover.slbc
-./slc compile examples/Breakout.sl -o out.slbc --disasm
-./slc disasm out.slbc                         # human-readable bytecode listing
+./slc compile examples/PrintOneToTen.sl       # writes examples/PrintOneToTen.jar
+java -jar examples/PrintOneToTen.jar          # prints 1 to 10
 
-# JVM target: compile to an executable jar and run it with java
-./slc compile --target jvm examples/PrintOneToTen.sl          # writes examples/PrintOneToTen.jar
-java -jar examples/PrintOneToTen.jar                          # prints 1 to 10
-
-./slc compile --target jvm examples/MA_Crossover.sl
+./slc compile examples/MA_Crossover.sl
 java -jar examples/MA_Crossover.jar --bars examples/data/sample_bars.csv --input fastPeriod=5
+
+javap -c -p -cp examples/MA_Crossover.jar MA_Crossover   # inspect the generated JVM bytecode
 ```
 
 Exit codes: `0` success, `1` compilation errors, `2` usage or I/O error. Diagnostics use `file:line:col: severity[CODE]: message` with a source excerpt and caret.
 
-### JVM Target & Runtime
+### JVM Code Generation & Runtime
 
-`--target jvm` translates every `.slbc` chunk into a static JVM method (`chunk$N`) using the JDK ClassFile API. The StrikeLine operand stack maps 1:1 onto the JVM operand stack, operators call `ai.strikeline.runtime.Rt`, and calls/literals use `invokedynamic` so each call site owns its indicator state. The jar bundles the small runtime, so `java -jar` is all that is needed. The generated class also exposes `run(String[] args, PrintStream out, PrintStream err)` for embedding.
+`JvmCodeGenerator` emits JVM bytecode straight from the analyzed parse tree using the JDK ClassFile API. Every initializer, `fn` and event handler becomes a private static method (`onBar`, `fn$annualize`, `series$maFast`, …) taking `StrategyContext` plus one `Object` per parameter; operators call `ai.strikeline.runtime.Rt`, and calls/literals use `invokedynamic` so each call site owns its indicator state. A generated `$define(StrategyDefinition)` method registers inputs, series, state, risk limits, events and functions with the runtime. The jar bundles the small runtime, so `java -jar` is all that is needed. The generated class also exposes `run(String[] args, PrintStream out, PrintStream err)` for embedding.
 
 Running a strategy evaluates `const` → header parameters → `input` → `state`, calls `onInit()`, then replays bars: for each bar it checks stop-loss/take-profit, recomputes every `var` series, and — once the inferred warmup is reached — calls `onBar()` and `onTick()`. `onOrderUpdate(OrderEvent ev)` receives fills, `onExit()` runs last, and a trade summary is printed.
 
@@ -808,9 +801,8 @@ Not yet supported by the JVM runtime (fails with a clear `... is not supported b
 | `src/main/antlr4/.../StrikeLine.g4` | Complete grammar (lexer + parser), including `@SYMBOL`, `100.25d`, `5m`, ISO timestamps, attributes, `extern`, `risk`, events |
 | `sema/SemanticAnalyzer` | Name/type resolution, slot assignment, StrikeLine safety rules |
 | `sema/WarmupAnalyzer` | Bars-of-history inference for input defaults and optimizer `max` ranges |
-| `codegen/CodeGenerator` | Lowers the analyzed tree to chunks of stack bytecode |
-| `bytecode/*` | `.slbc` model, binary writer/reader, opcode set, disassembler |
-| `jvm/JvmCodeGenerator`, `jvm/JarPackager` | `.slbc` → JVM class file; executable jar with the bundled runtime |
+| `codegen/JvmCodeGenerator` | Analyzed parse tree → JVM class file |
+| `codegen/JarPackager` | Executable jar with the bundled runtime |
 | `ai/strikeline/runtime/*` | JVM runtime: values & operators, built-ins, indicators, paper broker, bar replay |
 | `Slc` | Command-line interface |
 | `examples/` | Studio strategies, every multi-asset/FFI example from this document, and sample bar data |
@@ -831,29 +823,37 @@ Not yet supported by the JVM runtime (fails with a clear `... is not supported b
 | `E0701` | `break`/`continue` outside a loop |
 | `I0001` | Inferred warmup, e.g. `Inferred warmup: 239 bars (up to 719 bars across optimizer input ranges)` |
 
-### Bytecode (`.slbc` v0.1)
+### Generated JVM Code
 
-A big-endian binary file (`SLBC` magic) holding a deduplicated constant pool (int, float, decimal, string, symbol, duration, timestamp, names), the import/struct/extern tables, and the `const` / `input` / `var` (series, with inferred lookback) / `state` / `risk` / event tables. Every executable expression is a **chunk** of stack-machine instructions referenced by index:
-
-| Group | Opcodes |
-| --- | --- |
-| Constants | `PUSH_CONST`, `PUSH_NULL`, `PUSH_TRUE`, `PUSH_FALSE` |
-| Variables | `LOAD_LOCAL`/`STORE_LOCAL`, `LOAD_CONST`, `LOAD_INPUT`, `LOAD_SERIES`, `LOAD_STATE`/`STORE_STATE`, `LOAD_GLOBAL`, `LOAD_FUNC` |
-| Objects | `GET_MEMBER`, `GET_MEMBER_SAFE` (`?.`), `SET_MEMBER`, `INDEX`, `SET_INDEX`, `NEW_ARRAY`, `NEW_OBJECT`, `NEW_STRUCT` |
-| Calls | `CALL argc`, `CALL_KW names` (named arguments) |
-| Arithmetic / logic | `ADD`, `SUB`, `MUL`, `DIV`, `MOD`, `NEG`, `NOT`, `EQ`, `NE`, `LT`, `LE`, `GT`, `GE` |
-| Control flow | `JUMP`, `JUMP_IF_FALSE`, short-circuit `JUMP_IF_FALSE_OR_POP` / `JUMP_IF_TRUE_OR_POP` / `JUMP_IF_NOT_NULL_OR_POP` (`??`), `ITER_INIT`/`ITER_NEXT`, `RETURN`, `RETURN_VALUE` |
-| Stack | `POP`, `DUP`, `DUP2` |
-
-Example listing (`./slc disasm` of [`Breakout.sl`](compiler/examples/Breakout.sl)):
+`javap -p -cp Breakout.jar Breakout` on the compiled [`Breakout.sl`](compiler/examples/Breakout.sl):
 
 ```text
-.chunk 5 EVENT onBar() locals=0
-  0000  LOAD_GLOBAL              7      ; close
-  0001  LOAD_SERIES              0      ; upper
-  0002  PUSH_CONST               8      ; 1
-  0003  INDEX
-  0004  GT
-  0005  JUMP_IF_FALSE            17     ; -> 0017
-  ...
+public final class Breakout {
+  public static void main(java.lang.String[]);
+  public static int run(java.lang.String[], java.io.PrintStream, java.io.PrintStream);
+  private static void $define(ai.strikeline.runtime.StrategyDefinition);
+  private static java.lang.Object input$fastPeriod(ai.strikeline.runtime.StrategyContext);
+  private static java.lang.Object input$slowPeriod(ai.strikeline.runtime.StrategyContext);
+  private static java.lang.Object input$lotSize(ai.strikeline.runtime.StrategyContext);
+  private static java.lang.Object series$upper(ai.strikeline.runtime.StrategyContext);
+  private static java.lang.Object series$lower(ai.strikeline.runtime.StrategyContext);
+  private static java.lang.Object onBar(ai.strikeline.runtime.StrategyContext);
+}
+```
+
+The start of `onBar` (`if (close > upper[1])`), from `javap -c`:
+
+```text
+ 0: aload_0
+ 1: ldc           #116    // String close
+ 3: invokevirtual #93     // Method ai/strikeline/runtime/StrategyContext.global:(Ljava/lang/String;)Ljava/lang/Object;
+ 6: aload_0
+ 7: iconst_0
+ 8: invokevirtual #118    // Method ai/strikeline/runtime/StrategyContext.series:(I)Ljava/lang/Object;
+11: lconst_1
+12: invokestatic  #81     // Method java/lang/Long.valueOf:(J)Ljava/lang/Long;
+15: invokestatic  #122    // Method ai/strikeline/runtime/Rt.index:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+18: invokestatic  #125    // Method ai/strikeline/runtime/Rt.gt:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+21: invokestatic  #129    // Method ai/strikeline/runtime/Rt.truthy:(Ljava/lang/Object;)Z
+24: ifeq          77
 ```

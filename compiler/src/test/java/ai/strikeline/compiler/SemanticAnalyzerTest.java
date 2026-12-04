@@ -20,7 +20,7 @@ class SemanticAnalyzerTest {
 
         assertEquals(List.of("E0401", "E0401"), codes(result));
         assertTrue(result.errors().getFirst().message().contains("would read future bars"));
-        assertNull(result.module());
+        assertNull(result.classFile());
     }
 
     @Test
