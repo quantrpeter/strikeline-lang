@@ -39,9 +39,9 @@ public final class StrikeLineCompiler {
         }
 
         WarmupAnalyzer.Result warmup = new WarmupAnalyzer(analysis, diags).analyze();
-        if (analysis.unit != null) {
-            diags.info(analysis.unit, "I0001", warmupMessage(warmup));
-        }
+        // if (analysis.unit != null) {
+        //     diags.info(analysis.unit, "I0001", warmupMessage(warmup));
+        // }
 
         byte[] classFile = JvmCodeGenerator.generate(analysis, warmup, sourceName, className);
         return new CompilationResult(sourceName, diags.diagnostics(), className, classFile, analysis.unit == null,

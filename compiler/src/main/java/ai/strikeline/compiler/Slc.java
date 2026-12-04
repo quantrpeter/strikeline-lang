@@ -5,8 +5,13 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
+
+import org.apache.commons.cli.CommandLine;
+import org.apache.commons.cli.DefaultParser;
+import org.apache.commons.cli.Option;
+import org.apache.commons.cli.Options;
+import org.apache.commons.cli.ParseException;
 
 import ai.strikeline.compiler.codegen.JarPackager;
 import ai.strikeline.compiler.diag.Diagnostic;
@@ -15,6 +20,13 @@ import ai.strikeline.compiler.diag.Diagnostic;
 public final class Slc {
 
     static final String VERSION = "slc 0.1.0 (JVM target, Java " + Runtime.version().feature() + " host)";
+
+    private static final Options OPTIONS = new Options()
+            .addOption(Option.builder("o").longOpt("output").hasArg().argName("path")
+                    .desc("Output jar for 'compile'").build())
+            .addOption(Option.builder("q").longOpt("quiet").desc("Hide info diagnostics").build())
+            .addOption(Option.builder("h").longOpt("help").desc("Show this help").build())
+            .addOption(Option.builder().longOpt("version").desc("Show version").build());
 
     private static final String USAGE = """
             Usage: slc <command> [options] <file>
@@ -47,38 +59,37 @@ public final class Slc {
     }
 
     int run(String[] args) {
-        if (args.length == 0 || args[0].equals("-h") || args[0].equals("--help")) {
+        if (args.length == 0) {
             out.print(USAGE);
-            return args.length == 0 ? 2 : 0;
+            return 2;
         }
-        if (args[0].equals("--version")) {
+
+        final CommandLine line;
+        try {
+            line = new DefaultParser().parse(OPTIONS, args);
+        } catch (ParseException e) {
+            return usageError(e.getMessage());
+        }
+        if (line.hasOption("help")) {
+            out.print(USAGE);
+            return 0;
+        }
+        if (line.hasOption("version")) {
             out.println(VERSION);
             return 0;
         }
 
-        String command = args[0];
-        List<Path> files = new ArrayList<>();
-        Path output = null;
-        for (int i = 1; i < args.length; i++) {
-            switch (args[i]) {
-                case "-o", "--output" -> {
-                    if (++i >= args.length) {
-                        return usageError("Missing path after " + args[i - 1]);
-                    }
-                    output = Path.of(args[i]);
-                }
-                case "-q", "--quiet" -> quiet = true;
-                default -> {
-                    if (args[i].startsWith("-")) {
-                        return usageError("Unknown option " + args[i]);
-                    }
-                    files.add(Path.of(args[i]));
-                }
-            }
+        List<String> rest = line.getArgList();
+        if (rest.isEmpty()) {
+            return usageError("No command");
         }
+        String command = rest.getFirst();
+        List<Path> files = rest.stream().skip(1).map(Path::of).toList();
         if (files.isEmpty()) {
             return usageError("No input file");
         }
+        quiet = line.hasOption("quiet");
+        Path output = line.hasOption("output") ? Path.of(line.getOptionValue("output")) : null;
 
         try {
             return switch (command) {
