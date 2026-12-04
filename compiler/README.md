@@ -13,10 +13,10 @@ See the [language design](../README.md) for the full specification.
 
 ```bash
 mvn package          # generates the ANTLR parser, runs the tests, builds target/slc.jar
-./slc --version
+./slc.sh --version
 ```
 
-`./slc` is a small launcher for `java -jar target/slc.jar`.
+`./slc.sh` is a small launcher for `java -jar target/slc.jar`.
 
 If the build or `slc` fails with `ClassFormatError`, an IDE was probably compiling into `target/` at the same time as Maven. Run `mvn clean package` again.
 
@@ -24,14 +24,14 @@ If the build or `slc` fails with `ClassFormatError`, an IDE was probably compili
 
 ```bash
 # Check for errors
-./slc check examples/*.sl
+./slc.sh check examples/*.sl
 
 # Compile to an executable jar and run it
-./slc compile examples/PrintOneToTen.sl             # writes examples/PrintOneToTen.jar
+./slc.sh compile examples/PrintOneToTen.sl             # writes examples/PrintOneToTen.jar
 java -jar examples/PrintOneToTen.jar                 # prints 1 to 10
 
 # Backtest a strategy on bar data
-./slc compile examples/MA_Crossover.sl
+./slc.sh compile examples/MA_Crossover.sl
 java -jar examples/MA_Crossover.jar --bars examples/data/sample_bars.csv
 
 # Inspect the generated JVM bytecode
@@ -152,7 +152,7 @@ The compiler accepts these, but the JVM runtime stops with `… is not supported
 
 ## How It Works
 
-This section follows `./slc compile examples/PrintOneToTen.sl` from the command line to the finished jar. Every box and arrow names the actual class and method that runs.
+This section follows `./slc.sh compile examples/PrintOneToTen.sl` from the command line to the finished jar. Every box and arrow names the actual class and method that runs.
 
 ### Architecture
 
@@ -210,7 +210,7 @@ sequenceDiagram
     participant G as JvmCodeGenerator
     participant J as JarPackager
 
-    U->>S: ./slc compile PrintOneToTen.sl
+    U->>S: ./slc.sh compile PrintOneToTen.sl
     S->>S: main(args) → run(args) → compile(file, output)
     S->>S: compileFile(file): Files.readString
     S->>C: compile(source, "examples/PrintOneToTen.sl")
