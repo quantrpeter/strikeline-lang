@@ -2,6 +2,8 @@ package ai.strikeline.compiler;
 
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -9,6 +11,7 @@ import java.util.List;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.DefaultParser;
+import org.apache.commons.cli.HelpFormatter;
 import org.apache.commons.cli.Option;
 import org.apache.commons.cli.Options;
 import org.apache.commons.cli.ParseException;
@@ -28,22 +31,7 @@ public final class Slc {
             .addOption(Option.builder("h").longOpt("help").desc("Show this help").build())
             .addOption(Option.builder().longOpt("version").desc("Show version").build());
 
-    private static final String USAGE = """
-            Usage: slc <command> [options] <file>
-
-            Commands:
-              check   <file.sl>...          Parse and analyze; print diagnostics
-              compile <file.sl> [-o out]    Compile to an executable JVM jar (default: <file>.jar)
-                                            Run it with: java -jar <file>.jar [--bars data.csv]
-
-            Options:
-              -o, --output <path>   Output jar for 'compile'
-              -q, --quiet           Hide info diagnostics
-              -h, --help            Show this help
-              --version             Show version
-
-            Exit codes: 0 = success, 1 = compilation errors, 2 = usage or I/O error
-            """;
+    private static final String USAGE = usage();
 
     private final PrintStream out;
     private final PrintStream err;
@@ -102,6 +90,23 @@ public final class Slc {
             err.println("slc: " + e.getMessage());
             return 2;
         }
+    }
+
+    private static String usage() {
+        StringWriter writer = new StringWriter();
+        HelpFormatter formatter = new HelpFormatter();
+        formatter.printHelp(new PrintWriter(writer), HelpFormatter.DEFAULT_WIDTH,
+                "slc <command> [options] <file>",
+                """
+                Commands:
+                  check   <file.sl>...          Parse and analyze; print diagnostics
+                  compile <file.sl> [-o out]    Compile to an executable JVM jar (default: <file>.jar)
+                                                Run it with: java -jar <file>.jar [--bars data.csv]
+                """,
+                OPTIONS, HelpFormatter.DEFAULT_LEFT_PAD, HelpFormatter.DEFAULT_DESC_PAD, """
+                Exit codes: 0 = success, 1 = compilation errors, 2 = usage or I/O error
+                """);
+        return writer.toString();
     }
 
     private int check(List<Path> files) throws IOException {

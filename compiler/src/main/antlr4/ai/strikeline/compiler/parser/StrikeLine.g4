@@ -379,9 +379,9 @@ IDENT
     : [a-zA-Z_] [a-zA-Z_0-9]*
     ;
 
-LINE_COMMENT  : '//' ~[\r\n]* -> skip;
-BLOCK_COMMENT : '/*' .*? '*/' -> skip;
-WS            : [ \t\r\n\u000C]+ -> skip;
+LINE_COMMENT  : '//' ~[\r\n]* -> channel(HIDDEN);
+BLOCK_COMMENT : '/*' .*? '*/' -> channel(HIDDEN);
+WS            : [ \t\r\n\u000C]+ -> channel(HIDDEN);
 
 ERROR_CHAR : . ;
 
