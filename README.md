@@ -766,11 +766,11 @@ The reference compiler lives in [`compiler/`](compiler/) (Java 25+, Maven, ANTLR
 cd compiler
 mvn package                                   # builds target/slc.jar and runs the test suite
 
-./slc check examples/*.sl                     # diagnostics only
-./slc compile examples/PrintOneToTen.sl       # writes examples/PrintOneToTen.jar
+./slc.sh check examples/*.sl                     # diagnostics only
+./slc.sh compile examples/PrintOneToTen.sl       # writes examples/PrintOneToTen.jar
 java -jar examples/PrintOneToTen.jar          # prints 1 to 10
 
-./slc compile examples/MA_Crossover.sl
+./slc.sh compile examples/MA_Crossover.sl
 java -jar examples/MA_Crossover.jar --bars examples/data/sample_bars.csv --input fastPeriod=5
 
 javap -c -p -cp examples/MA_Crossover.jar MA_Crossover   # inspect the generated JVM bytecode
